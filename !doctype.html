@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Urban Governor — Realistic City Builder (Prototype)</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="title">Urban Governor — City Builder</div>
+    <div class="top-actions">
+      <button id="saveBtn">Save</button>
+      <button id="loadBtn">Load</button>
+      <button id="resetBtn">Reset</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="left-panel">
+      <div class="map-panel panel">
+        <div class="map-header">
+          <div>Peta Kota</div>
+          <div class="map-info">Grid: <span id="gridInfo">20 x 14</span></div>
+        </div>
+        <div id="map" class="map"></div>
+      </div>
+
+      <div class="controls panel">
+        <div class="tools" id="tools"></div>
+        <div class="hint small">Klik tile untuk membangun. Tekan angka (1..8) untuk ganti tool. Space = maju 1 bulan.</div>
+      </div>
+    </section>
+
+    <aside class="right-panel">
+      <div class="panel stats">
+        <h3>Kota — Statistik</h3>
+        <div class="stat-row"><span>Waktu</span><strong id="timeLabel">Y0 M1</strong></div>
+        <div class="stat-row"><span>Budget</span><strong id="budget">0</strong></div>
+        <div class="stat-row"><span>GDP (proxy)</span><strong id="gdp">0</strong></div>
+        <div class="stat-row"><span>Populasi</span><strong id="pop">0</strong></div>
+        <div class="stat-row"><span>Unemployment</span><strong id="unemp">0%</strong></div>
+        <div class="stat-row"><span>Happiness</span><strong id="happy">0</strong></div>
+        <div class="stat-row"><span>Pollution</span><strong id="poll">0</strong></div>
+        <div class="stat-row"><span>NDI</span><strong id="ndi">0</strong></div>
+      </div>
+
+      <div class="panel simulation-controls">
+        <h4>Simulasi</h4>
+        <div class="row">
+          <button id="playBtn">Play</button>
+          <button id="pauseBtn">Pause</button>
+          <label>Speed</label>
+          <select id="speed"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option></select>
+        </div>
+        <div class="row">
+          <label>Tax</label>
+          <input id="tax" type="range" min="0" max="30" value="10" />
+          <span id="taxVal">10%</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h4>Log</h4>
+        <div id="log" class="log"></div>
+      </div>
+
+      <div class="panel quick-actions">
+        <h4>Tindakan Cepat</h4>
+        <button id="fundGreen">Pendanaan Hijau (-500)</button>
+        <button id="antiCorrupt">Kampanye Anti-Korupsi (-800)</button>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="footer">Prototype — fokus pada gameplay & ekonomi makro. Kamu bisa tweak parameter di <code>game.js</code>.</footer>
+
+  <script src="game.js"></script>
+</body>
+</html>

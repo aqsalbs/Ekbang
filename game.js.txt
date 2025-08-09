@@ -1,0 +1,590 @@
+// game.js
+// Urban Governor — realistic-ish city builder prototype
+// Author: prototype by assistant
+// Save this file as game.js and open index.html in browser
+
+/* ========= PARAMETERS ========= */
+const COLS = 20;
+const ROWS = 14;
+const TILE_PX = 36;
+
+const START_BUDGET = 25000;
+const START_GDP = 50000;
+const START_POP = 50;
+const TAX_BASE = 5; // base per-capita monthly revenue multiplier
+const MONTHS_LIMIT = 12 * 20; // e.g., 20 years limit for scenarios
+
+// Building definitions
+const BUILDINGS = {
+  empty: { id: 'empty', name: 'Empty', walkable: true, cost: 0, maintenance: 0 },
+  road:  { id: 'road',  name: 'Road',  walkable: true,  cost: 50,  maintenance: 2 },
+  house: { id: 'house', name: 'Residential', walkable: true, cost: 400, maintenance: 1, capacity: 4 },
+  office: { id: 'office', name: 'Commercial', walkable: true, cost: 900, maintenance: 6, jobs: 6 },
+  ind:   { id: 'ind',   name: 'Industry',    walkable: true, cost: 1200, maintenance: 10, jobs: 12, pollution: 5 },
+  park:  { id: 'park',  name: 'Park', walkable: true, cost: 300, maintenance: 1, amenity: 4 },
+  school:{ id: 'school',name: 'School', walkable: true, cost: 1200, maintenance: 8, service: 'education' },
+  hospital:{id:'hospital',name:'Hospital', walkable:true, cost: 1500, maintenance:10, service:'health' },
+  power: { id:'power', name:'Power Plant', walkable:true, cost:2000, maintenance:15, pollution:8 }
+};
+
+// Game state
+const state = {
+  year: 0, month: 0,
+  budget: START_BUDGET,
+  gdp: START_GDP,
+  population: START_POP,
+  happiness: 60,
+  pollution: 12,
+  taxRate: 10, // percent
+  grid: [], // array of tiles {x,y,buildingId}
+  citizens: [], // {id, home:{x,y}, work:{x,y}|null, x,y (px), path: []}
+  playing: false,
+  speed: 1,
+  monthCount: 0
+};
+
+/* ========== DOM refs ========== */
+const mapEl = document.getElementById('map');
+const toolsEl = document.getElementById('tools');
+const gridInfo = document.getElementById('gridInfo');
+const timeLabel = document.getElementById('timeLabel');
+const budgetEl = document.getElementById('budget');
+const gdpEl = document.getElementById('gdp');
+const popEl = document.getElementById('pop');
+const unempEl = document.getElementById('unemp');
+const happyEl = document.getElementById('happy');
+const pollEl = document.getElementById('poll');
+const ndiEl = document.getElementById('ndi');
+const logEl = document.getElementById('log');
+const playBtn = document.getElementById('playBtn');
+const pauseBtn = document.getElementById('pauseBtn');
+const speedSel = document.getElementById('speed');
+const taxRange = document.getElementById('tax');
+const taxVal = document.getElementById('taxVal');
+
+const saveBtn = document.getElementById('saveBtn');
+const loadBtn = document.getElementById('loadBtn');
+const resetBtn = document.getElementById('resetBtn');
+const fundGreen = document.getElementById('fundGreen');
+const antiCorrupt = document.getElementById('antiCorrupt');
+
+/* ======== Tools (UI) ======== */
+const TOOLS = [
+  { id:'road', label:'Road (4)', key:'4' },
+  { id:'house', label:'House (1)', key:'1' },
+  { id:'office', label:'Office (2)', key:'2' },
+  { id:'ind', label:'Industry (3)', key:'3' },
+  { id:'park', label:'Park (5)', key:'5' },
+  { id:'school', label:'School (6)', key:'6' },
+  { id:'hospital', label:'Hospital (7)', key:'7' },
+  { id:'power', label:'Power (8)', key:'8' },
+  { id:'erase', label:'Erase (0)', key:'0' }
+];
+let activeTool = 'house';
+let dragging = false;
+
+/* ======= UTILITIES ======= */
+function log(msg){
+  const d = document.createElement('div');
+  d.textContent = `[Y${state.year} M${state.month+1}] ${msg}`;
+  logEl.prepend(d);
+  while(logEl.childNodes.length > 300) logEl.removeChild(logEl.lastChild);
+}
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+function idx(x,y){ return y*COLS + x; }
+
+/* ======= MAP & UI INIT ======= */
+gridInfo.textContent = `${COLS} x ${ROWS}`;
+
+// initialize grid DOM
+function initMap(){
+  mapEl.style.gridTemplateColumns = `repeat(${COLS}, ${TILE_PX}px)`;
+  mapEl.style.gridTemplateRows = `repeat(${ROWS}, ${TILE_PX}px)`;
+  mapEl.innerHTML = '';
+  state.grid = [];
+  for(let y=0;y<ROWS;y++){
+    for(let x=0;x<COLS;x++){
+      state.grid.push({ x, y, buildingId: 'empty' });
+      const cell = document.createElement('div');
+      cell.className = 'tile empty';
+      cell.dataset.index = state.grid.length-1;
+      cell.addEventListener('mousedown', ev=>{ dragging = true; applyToolToTile(state.grid[cell.dataset.index]); });
+      cell.addEventListener('mouseenter', ev=>{ if(dragging) applyToolToTile(state.grid[cell.dataset.index]); });
+      cell.addEventListener('mouseup', ev=>{ dragging = false; });
+      mapEl.appendChild(cell);
+    }
+  }
+  renderGrid();
+}
+
+// render single tile
+function renderTile(tile, el){
+  // clear classes
+  el.className = 'tile ' + (tile.buildingId === 'empty' ? 'empty' : tile.buildingId);
+  // emoji/icon
+  const icons = { empty:'', road:'', house:'🏠', office:'🏢', ind:'🏭', park:'🌳', school:'🏫', hospital:'🏥', power:'⚡' };
+  el.textContent = icons[tile.buildingId] || '';
+}
+function renderGrid(){
+  const nodes = mapEl.childNodes;
+  for(let i=0;i<state.grid.length;i++){
+    renderTile(state.grid[i], nodes[i]);
+  }
+  renderCitizens();
+}
+
+/* ======== TOOLS UI ======== */
+function initTools(){
+  toolsEl.innerHTML = '';
+  TOOLS.forEach(t=>{
+    const b = document.createElement('button');
+    b.textContent = t.label;
+    b.addEventListener('click', ()=>{ activeTool = t.id; updateToolUI(); });
+    toolsEl.appendChild(b);
+  });
+  updateToolUI();
+}
+function updateToolUI(){
+  Array.from(toolsEl.children).forEach((btn,i)=> btn.classList.toggle('active', TOOLS[i].id === activeTool));
+}
+
+/* ======= BUILD ACTION ======= */
+function applyToolToTile(tile){
+  const prev = tile.buildingId;
+  if(activeTool === 'erase'){
+    if(prev !== 'empty'){
+      // refund part of cost
+      const refund = Math.round(getBuilding(prev).cost * 0.25);
+      state.budget += refund;
+      tile.buildingId = 'empty';
+      log(`Dihapus ${prev} (${tile.x},${tile.y}) refund ${refund}`);
+    }
+  } else {
+    const b = getBuilding(activeTool);
+    if(!b) return;
+    if(state.budget < b.cost){
+      // not enough money
+      // small visual or log
+      // don't spam log when dragging: only on click? We'll log only when active click performed
+      return;
+    }
+    // place building
+    tile.buildingId = activeTool;
+    state.budget -= b.cost;
+    log(`Dibangun ${b.name} di (${tile.x},${tile.y}) - biaya ${b.cost}`);
+    // spawn citizens for houses
+    if(activeTool === 'house'){
+      const capacity = b.capacity || 3;
+      for(let i=0;i<capacity;i++){
+        spawnCitizenNear(tile.x, tile.y);
+      }
+    }
+  }
+  renderGrid();
+  updateHUD();
+}
+
+/* ======= BUILDING LOOKUP ======= */
+function getBuilding(id){ return BUILDINGS[id] || BUILDINGS.empty; }
+
+/* ======= CITIZENS ======= */
+// citizens stored in state.citizens
+let nextCitizenId = 1;
+function spawnCitizenNear(tx, ty){
+  const cx = tx * TILE_PX + TILE_PX/2;
+  const cy = ty * TILE_PX + TILE_PX/2;
+  const c = {
+    id: nextCitizenId++,
+    home: { x: tx, y: ty },
+    work: null,
+    x: cx, y: cy,
+    px: cx, py: cy,
+    path: [],
+    atWork: false,
+    mood: 60
+  };
+  state.citizens.push(c);
+  updateHUD();
+  return c;
+}
+
+function assignJobs(){
+  // find all workplaces (office & industry)
+  const workplaces = state.grid.filter(t => t.buildingId === 'office' || t.buildingId === 'ind');
+  // build job slots: workplace -> jobSlots (count)
+  const jobSlots = [];
+  workplaces.forEach(w => {
+    const slots = getBuilding(w.buildingId).jobs || getBuilding(w.buildingId).jobs || 0;
+    for(let i=0;i<slots;i++){
+      jobSlots.push({ x: w.x, y: w.y });
+    }
+  });
+  // shuffle jobSlots to vary assignments
+  // naive: assign each citizen the nearest free slot
+  const unassigned = state.citizens.slice();
+  // mark slots used
+  const used = [];
+
+  unassigned.forEach(c => {
+    let best = null, bestD = 1e9, bestIdx = -1;
+    jobSlots.forEach((s, idx) => {
+      if(used[idx]) return;
+      const d = Math.abs(s.x - c.home.x) + Math.abs(s.y - c.home.y);
+      if(d < bestD){ bestD = d; best = s; bestIdx = idx; }
+    });
+    if(best){ c.work = { x: best.x, y: best.y }; used[bestIdx] = true; } else c.work = null;
+  });
+  // update unemployment statistic computed later
+}
+
+function calculateEmployment(){
+  const employed = state.citizens.filter(c => c.work).length;
+  const rate = state.citizens.length ? Math.round((1 - ( (state.citizens.length - employed) / state.citizens.length)) * 100) : 100;
+  return { employed, rate };
+}
+
+/* ===== PATHFINDING (BFS ON GRID USING ROADS + PASSABLE BUILDINGS) ===== */
+function neighbors(x,y){
+  const out = [];
+  const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+  dirs.forEach(d => {
+    const nx = x + d[0], ny = y + d[1];
+    if(nx >=0 && nx < COLS && ny >=0 && ny < ROWS){
+      out.push({x:nx,y:ny});
+    }
+  });
+  return out;
+}
+function isPassable(tile){
+  // roads and most building tiles are passable in this simplified model
+  return true; // allow walking through tiles (simpler). If want stricter, require road adjacency.
+}
+function findPath(sx, sy, tx, ty){
+  // BFS grid (since small), return path as list of nodes [{x,y},...]
+  const queue = [];
+  const visited = new Array(COLS*ROWS).fill(false);
+  const prev = new Array(COLS*ROWS).fill(null);
+  queue.push({x:sx,y:sy});
+  visited[idx(sx,sy)] = true;
+  let found = false;
+  while(queue.length){
+    const cur = queue.shift();
+    if(cur.x === tx && cur.y === ty){ found = true; break; }
+    neighbors(cur.x, cur.y).forEach(n => {
+      const idn = idx(n.x,n.y);
+      if(visited[idn]) return;
+      // passable check can be improved (roads priority), but for realism let's prefer roads by adding weight/ordering
+      visited[idn] = true;
+      prev[idn] = cur;
+      queue.push(n);
+    });
+  }
+  if(!found) return [];
+  // rebuild path
+  const path = [];
+  let cur = {x:tx,y:ty};
+  while(!(cur.x === sx && cur.y === sy)){
+    path.push(cur);
+    cur = prev[idx(cur.x,cur.y)];
+    if(!cur) break;
+  }
+  path.reverse();
+  return path;
+}
+
+/* ======= CITIZEN MOVEMENT ======= */
+function updateCitizens(dt){
+  // assign jobs each month (coarse)
+  if(state.monthCount % 1 === 0) assignJobs();
+
+  // move each citizen towards their goal depending on time-of-day
+  // We'll simulate day/night by month parity (simple): months 0-5 day, 6-11 night alternative not realistic but keeps logic simple
+  const isWorkTime = (state.month % 12) < 6; // simple day indicator
+  state.citizens.forEach(c => {
+    // decide target
+    let target = null;
+    if(isWorkTime && c.work) target = c.work;
+    else target = c.home;
+    if(!target) return;
+    // if no path or path target changed, recompute
+    if(!c.path || (c.path.length && (c.path[c.path.length-1].x !== target.x || c.path[c.path.length-1].y !== target.y))){
+      c.path = findPath(Math.floor(c.x/TILE_PX), Math.floor(c.y/TILE_PX), target.x, target.y);
+    }
+    // step along path
+    if(c.path && c.path.length){
+      const next = c.path[0];
+      const tx = next.x * TILE_PX + TILE_PX/2;
+      const ty = next.y * TILE_PX + TILE_PX/2;
+      const dx = tx - c.x, dy = ty - c.y;
+      const dist = Math.hypot(dx,dy);
+      const speed = 40 * dt * (1 - state.pollution/200); // pollution reduces speed slightly
+      if(dist < 2){
+        // reached tile center
+        c.x = tx; c.y = ty;
+        c.path.shift();
+      } else {
+        c.x += dx/dist * speed;
+        c.y += dy/dist * speed;
+      }
+    }
+    // mood slight drift towards global happiness
+    c.mood = Math.round(c.mood * 0.99 + state.happiness * 0.01);
+  });
+}
+
+/* ======== MONTHLY SIMULATION ======== */
+function simulateMonth(){
+  state.month++;
+  state.monthCount++;
+  if(state.month > 11){ state.month = 0; state.year++; }
+
+  // compute counts
+  const counts = {};
+  Object.keys(BUILDINGS).forEach(k => counts[k] = state.grid.filter(t => t.buildingId === k).length);
+
+  // Income: tax from population and commercial activity
+  const employed = state.citizens.filter(c => c.work).length;
+  const unemployment = state.citizens.length ? Math.round((1 - employed / state.citizens.length) * 100) : 0;
+  const taxFromPop = Math.round((state.citizens.length * TAX_BASE + counts.office * 50 + counts.ind * 80) * (state.taxRate / 100));
+  state.budget += taxFromPop;
+
+  // maintenance cost
+  let maintenance = 0;
+  Object.keys(BUILDINGS).forEach(k => {
+    const b = BUILDINGS[k];
+    if(b.maintenance) maintenance += counts[k] * b.maintenance;
+  });
+  state.budget -= maintenance;
+
+  // pollution from industry and power plants, reduced by parks
+  const pollutionIncrease = counts.ind * (BUILDINGS.ind.pollution || 0) + counts.power * (BUILDINGS.power.pollution || 0);
+  const pollutionReduction = counts.park * (BUILDINGS.park.amenity ? 1 : 0.6);
+  state.pollution = clamp(Math.round(state.pollution + pollutionIncrease - pollutionReduction), 0, 200);
+
+  // happiness influenced by services, pollution and budget health
+  const servicesScore = counts.school * 1.2 + counts.hospital * 1.4 + counts.park * 0.8;
+  state.happiness = clamp(Math.round(state.happiness + servicesScore*0.02 - state.pollution*0.02 + (state.budget > 10000 ? 0.5: -0.5)), 0, 100);
+
+  // population growth if capacity (houses) available and happiness good
+  const houseCapacity = state.grid.filter(t => t.buildingId === 'house').length * (BUILDINGS.house.capacity || 3);
+  if(state.citizens.length < houseCapacity && state.happiness > 55 && Math.random() < 0.3){
+    // spawn 1-3 new citizens
+    const newCount = 1 + Math.floor(Math.random()*2);
+    for(let i=0;i<newCount;i++){
+      // find random house
+      const houses = state.grid.filter(t => t.buildingId === 'house');
+      if(houses.length === 0) break;
+      const h = houses[Math.floor(Math.random()*houses.length)];
+      spawnCitizenNear(h.x, h.y);
+    }
+    log(`Pertumbuhan: +${newCount} penduduk (rumah tersedia)`);
+  }
+
+  // events
+  runRandomEvent();
+
+  // recalc gdp simple proxy: gdp increases with commercial/industry and workforce
+  state.gdp = Math.round(state.gdp * (1 + (counts.office*0.001 + counts.ind*0.0015 + employed*0.0002) - 0.0005));
+
+  // update citizens and employment
+  assignJobs();
+  const empStats = calculateEmployment();
+
+  // update HUD
+  updateHUD();
+
+  log(`Bulan diproses: pemasukan ${taxFromPop}, maintenance ${maintenance}, employed ${empStats.employed}/${state.citizens.length}`);
+
+  // check lose/win
+  state.citizens.length === 0 && log('Kota kosong — bangun rumah dulu!');
+}
+
+/* ===== RANDOM EVENTS ===== */
+function runRandomEvent(){
+  const r = Math.random();
+  if(r < 0.03){
+    // small flood damage some tiles near x<3
+    const candidates = state.grid.filter(t => t.x < 3 && t.buildingId !== 'empty');
+    if(candidates.length){
+      const victims = [];
+      for(let i=0;i<Math.min(3, candidates.length); i++){
+        victims.push(candidates[Math.floor(Math.random()*candidates.length)]);
+      }
+      victims.forEach(v => { v.buildingId = 'empty'; });
+      const cost = victims.length * 500;
+      state.budget = Math.max(0, state.budget - cost);
+      log(`Banjir kecil merusak ${victims.length} bangunan, perbaikan ${cost}`);
+    }
+  } else if(r < 0.05){
+    // recession
+    const loss = 500 + Math.round(Math.random()*1500);
+    state.budget = Math.max(0, state.budget - loss);
+    state.happiness = clamp(state.happiness - 4, 0, 100);
+    log(`Resesi: kehilangan dana ${loss}, kebahagiaan turun`);
+  } else if(r < 0.07){
+    // tech grant
+    const grant = 500 + Math.round(Math.random()*1000);
+    state.budget += grant;
+    state.gdp += Math.round(grant * 1.2);
+    log(`Grant teknologi diterima: +${grant}`);
+  } else if(r < 0.08){
+    // boom: temporary gdp increase
+    state.gdp = Math.round(state.gdp * 1.05);
+    log('Boom ekonomi sementara: GDP naik');
+  }
+}
+
+/* ======= NDI CALCULATION ======= */
+function calculateNDI(){
+  // components scaled 0..100
+  const econ = clamp(state.gdp / 1000, 0, 100);
+  const social = clamp((state.happiness + (state.grid.filter(t=>t.buildingId==='school').length*3) + (state.grid.filter(t=>t.buildingId==='hospital').length*4))/2, 0, 100);
+  const env = clamp(Math.max(0, 100 - state.pollution), 0, 100);
+  const gov = clamp((state.budget / 50000) * 100, 0, 100);
+  const ndi = Math.round(econ*0.35 + social*0.25 + env*0.25 + gov*0.15);
+  return ndi;
+}
+
+/* ====== RENDER CITIZENS (overlay) ====== */
+function renderCitizens(){
+  // overlay layer
+  let overlay = document.getElementById('citizenLayer');
+  if(!overlay){
+    overlay = document.createElement('div');
+    overlay.id = 'citizenLayer';
+    overlay.style.position = 'absolute';
+    overlay.style.left = mapEl.offsetLeft + 'px';
+    overlay.style.top = mapEl.offsetTop + 'px';
+    overlay.style.width = mapEl.offsetWidth + 'px';
+    overlay.style.height = mapEl.offsetHeight + 'px';
+    overlay.style.pointerEvents = 'none';
+    mapEl.parentElement.style.position = 'relative';
+    mapEl.parentElement.appendChild(overlay);
+  }
+  overlay.style.left = mapEl.offsetLeft + 'px';
+  overlay.style.top = mapEl.offsetTop + 'px';
+  overlay.style.width = mapEl.offsetWidth + 'px';
+  overlay.style.height = mapEl.offsetHeight + 'px';
+  overlay.innerHTML = '';
+  state.citizens.forEach(c => {
+    const d = document.createElement('div');
+    d.className = 'citizen';
+    d.style.position = 'absolute';
+    d.style.left = (c.x - TILE_PX/2) + 'px';
+    d.style.top = (c.y - TILE_PX/2) + 'px';
+    d.style.fontSize = '16px';
+    d.textContent = c.mood > 50 ? '🙂' : '😟';
+    overlay.appendChild(d);
+  });
+}
+
+/* ======= HUD ======= */
+function updateHUD(){
+  timeLabel.textContent = `Y${state.year} M${state.month+1}`;
+  budgetEl.textContent = Math.round(state.budget);
+  gdpEl.textContent = state.gdp;
+  popEl.textContent = state.citizens.length;
+  const emp = calculateEmployment();
+  unempEl.textContent = `${100 - emp.rate}%`;
+  happyEl.textContent = state.happiness;
+  pollEl.textContent = state.pollution;
+  ndiEl.textContent = calculateNDI();
+}
+
+/* ===== MAIN LOOP ===== */
+let last = performance.now();
+let accum = 0;
+function mainLoop(now){
+  const dt = (now - last) / 1000;
+  last = now;
+
+  if(state.playing){
+    accum += dt * state.speed;
+    // 1s = 1 month (prototype)
+    if(accum >= 1){
+      simulateMonth();
+      accum = 0;
+    }
+  }
+
+  // update citizens movement every frame
+  updateCitizens( Math.min(dt, 0.05) );
+  renderCitizens();
+
+  requestAnimationFrame(mainLoop);
+}
+
+/* ===== EVENT HANDLERS & UI BINDINGS ===== */
+playBtn.addEventListener('click', ()=>{ state.playing = true; log('Simulasi dimulai'); });
+pauseBtn.addEventListener('click', ()=>{ state.playing = false; log('Simulasi dijeda'); });
+speedSel.addEventListener('change', ()=>{ state.speed = parseInt(speedSel.value); log(`Kecepatan x${state.speed}`); });
+taxRange.addEventListener('input', ()=>{ state.taxRate = parseInt(taxRange.value); taxVal.textContent = state.taxRate + '%'; log(`Tax set ${state.taxRate}%`); });
+saveBtn.addEventListener('click', ()=>{
+  const data = JSON.stringify({state});
+  localStorage.setItem('urban_governor_save', data);
+  log('Game disimpan ke LocalStorage');
+});
+loadBtn.addEventListener('click', ()=>{
+  const raw = localStorage.getItem('urban_governor_save');
+  if(!raw){ log('Tidak ada save'); return; }
+  const obj = JSON.parse(raw);
+  // restore state shallowly
+  Object.assign(state, obj.state);
+  // ensure grid/hard fields are ok
+  renderGrid();
+  updateHUD();
+  log('Game dimuat dari LocalStorage');
+});
+resetBtn.addEventListener('click', ()=>{
+  if(!confirm('Reset permainan?')) return;
+  resetGame();
+});
+fundGreen.addEventListener('click', ()=>{
+  if(state.budget < 500) { log('Anggaran tidak cukup'); return; }
+  state.budget -= 500;
+  state.pollution = clamp(state.pollution - 5, 0, 200);
+  state.happiness = clamp(state.happiness + 3, 0, 100);
+  log('Proyek hijau didanai: polusi -5, kebahagiaan +3');
+  updateHUD();
+});
+antiCorrupt.addEventListener('click', ()=>{
+  if(state.budget < 800) { log('Anggaran tidak cukup'); return; }
+  state.budget -= 800;
+  // reduce corruption: modeled as increase in GDP growth (proxy)
+  state.gdp = Math.round(state.gdp * 1.03);
+  state.happiness = clamp(state.happiness + 4, 0, 100);
+  log('Kampanye anti-korupsi: kepercayaan publik naik, GDP naik sedikit');
+  updateHUD();
+});
+
+window.addEventListener('keydown', (e)=>{
+  const k = e.key;
+  TOOLS.forEach((t,i) => { if(t.key === k){ activeTool = t.id; updateToolUI(); } });
+  if(k === ' ') { e.preventDefault(); simulateMonth(); }
+  if(k.toLowerCase() === 'p'){ state.playing = !state.playing; log(state.playing ? 'Simulasi dilanjutkan' : 'Simulasi dijeda'); }
+});
+
+/* ======= INIT & START ======= */
+function resetGame(){
+  state.year = 0; state.month = 0; state.budget = START_BUDGET; state.gdp = START_GDP;
+  state.happiness = 60; state.pollution = 12; state.citizens = []; state.grid = [];
+  nextCitizenId = 1;
+  initMap();
+  // initial seed
+  // build starter road & houses to make playable
+  const midY = Math.floor(ROWS/2);
+  for(let x=2;x<6;x++){ const t = state.grid[idx(x, midY)]; t.buildingId='road'; }
+  state.grid[idx(3, midY-1)].buildingId = 'house';
+  state.grid[idx(4, midY-1)].buildingId = 'house';
+  spawnCitizenNear(3, midY-1); spawnCitizenNear(4, midY-1);
+  state.grid[idx(9, midY)].buildingId = 'office';
+  state.grid[idx(12, midY-1)].buildingId = 'park';
+  renderGrid();
+  updateHUD();
+  log('Permainan direset: starter city dibuat');
+}
+
+initTools();
+resetGame();
+requestAnimationFrame(mainLoop);
+
